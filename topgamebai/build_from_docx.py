@@ -4,7 +4,7 @@ from html import escape
 import xml.etree.ElementTree as ET, re, json, shutil, subprocess
 exec(open(Path(__file__).with_name('build.py')).read().split("imgs=['dice','cards','chips']")[0])
 NS={'w':'http://schemas.openxmlformats.org/wordprocessingml/2006/main'}
-SOURCES=['topgamebai.docx','game-bai-doi-thuong.docx','tai-xiu-doi-thuong.docx','xoc-dia-online.docx','game-long-ho.docx','tien-len-mien-nam.docx','game-bau-cua.docx','gioi-thieu.docx','chinh-sach-bao-mat.docx','lien-he.docx','mien-tru-trach-nhiem.docx','dieu-khoan-su-dung.docx','blog.docx']
+SOURCES=['top-game-bai.docx','game-bai-doi-thuong.docx','tai-xiu-doi-thuong.docx','xoc-dia-online.docx','game-long-ho.docx','tien-len-mien-nam.docx','game-bau-cua.docx','gioi-thieu.docx','chinh-sach-bao-mat.docx','lien-he.docx','mien-tru-trach-nhiem.docx','dieu-khoan-su-dung.docx','blog.docx']
 def normalize_doc_link(url):
     old_to_new={
         '/game-bai':'/game-bai-doi-thuong/','/tai-xiu':'/tai-xiu-doi-thuong',
@@ -15,8 +15,13 @@ def normalize_doc_link(url):
         '/mien-tru-trach-nhiem':'/mien-tru-trach-nhiem',
         '/dieu-khoan-su-dung':'/dieu-khoan-su-dung'
     }
-    from urllib.parse import urlsplit, urlunsplit
+    from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
     parts=urlsplit(url)
+    query=parse_qsl(parts.query, keep_blank_values=True)
+    filtered=[(key,value) for key,value in query if not (key.lower() == 'utm_source' and value.lower() == 'chatgpt.com')]
+    if filtered != query:
+        parts=parts._replace(query=urlencode(filtered))
+        url=urlunsplit(parts)
     path=parts.path.rstrip('/')
     new=old_to_new.get(path)
     if new and parts.netloc.lower() in ('topgamebai.it.com','www.topgamebai.it.com'):
@@ -71,6 +76,13 @@ def parse_doc(filename):
     ci=0
     for sp in specs:
         if not sp['file'] and ci < len(candidates): sp['file']=candidates[ci].name; ci+=1
+    # Character counts in editorial briefs are not part of image metadata.
+    def clean_brief(value):
+        return re.sub(r'\s*[（(]\s*\d+\s*字符\s*[）)]', '', value).strip()
+    title, description = clean_brief(title), clean_brief(description)
+    for spec in specs:
+        for key in ('theme', 'title', 'alt'):
+            spec[key] = clean_brief(spec[key])
     separator=next((i for i,e in enumerate(blocks) if e.tag.endswith('}p') and re.search(r'[-—–]{4,}\s*正文\s*[-—–]{4,}',text(e))),None)
     if separator is not None:
         start=separator+1
@@ -166,8 +178,23 @@ def parse_doc(filename):
             pass
     return title,description,''.join(out),specs
 
+
+def upsert_blog_card(html, slug, card):
+    found = False
+    def replace(match):
+        nonlocal found
+        block = match.group(0)
+        if re.search(r'href="[^"]*/?' + re.escape(slug) + r'(?=["/#?])', block):
+            found = True
+            return card
+        return block
+    html = re.sub(r'<div class="blog-card">.*?</div>', replace, html, flags=re.S)
+    if not found:
+        html = html.replace('<div class="blog-featured-grid blog-pagination-grid">', '<div class="blog-featured-grid blog-pagination-grid">'+card, 1)
+    return html
+
 for (file,label,oldtitle,olddesc,intro,slug),source in zip(pages,SOURCES):
-    if not (ROOT/'articles'/source).exists(): continue
+    if not any((ROOT/d/source).exists() for d in ('articles','article')): continue
     title,desc,content,image_specs=parse_doc(source); title=title or oldtitle; desc=desc or olddesc
     home=file=='index.html'; crumb='' if home else f'<div class="crumb"><a href="index.html">TopGameBai</a><span>›</span><span>{escape(label)}</span></div>'
     banner='<div class="hero"><img src="assets/banner.webp" alt="Banner TopGameBai" title="TopGameBai"></div>' if home else ''
@@ -302,9 +329,8 @@ if (ROOT/'article'/'game-bai-truyen-thong.docx').exists():
     sub_html=f'<!doctype html>\n<html lang="vi">\n{sub_meta}\n<body>{header}<main>{subcrumb}<article>{sub_content}</article></main>{footer}<a class="telegram-float" href="https://t.me/vn123apps" aria-label="Liên hệ qua Telegram"><img src="assets/telegream.svg" alt="Telegram" title="Telegram"></a>{sub_faq_schema}<script src="assets/site.js" defer></script></body></html>'
     (ROOT/'game-bai-truyen-thong.html').write_text(sub_html,encoding='utf-8')
     blog_path=ROOT/'blog.html'; blog_html=blog_path.read_text(encoding='utf-8')
-    blog_html=re.sub(r'<div class="blog-card">(?:(?!<div class="blog-card">).)*?game-bai-truyen-thong(?:(?!<div class="blog-card">).)*?</div>','',blog_html,flags=re.S)
     card=f'<div class="blog-card"><a href="https://topgamebai.it.com/game-bai-truyen-thong"><img src="assets/game-bai-truyen-thong-bo-bai-tay.webp" alt="Bộ bài Tây trong game bài truyền thống Việt Nam" title="Game bài truyền thống Việt Nam"><h3>{escape(sub_title)}</h3></a><p>{escape(sub_desc)}</p><a class="blog-card-link" href="https://topgamebai.it.com/game-bai-truyen-thong">Đọc bài viết</a></div>'
-    blog_html=blog_html.replace('<h2>BÀI VIẾT NỔI BẬT</h2>', '<h2>BÀI VIẾT NỔI BẬT</h2>'+card)
+    blog_html=upsert_blog_card(blog_html, 'game-bai-truyen-thong', card)
     blog_path.write_text(blog_html,encoding='utf-8')
     (ROOT/'blog'/'index.html').write_text(blog_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
     child_dir=ROOT/'game-bai-truyen-thong';child_dir.mkdir(exist_ok=True)
@@ -317,56 +343,59 @@ if (ROOT/'article'/'game-bai-truyen-thong.docx').exists():
             sitemap_path.write_text(sitemap_text.replace('</urlset>', '  <url>\n    <loc>https://topgamebai.it.com/game-bai-truyen-thong</loc>\n  </url>\n</urlset>'), encoding='utf-8')
 
 # Add the probability article card and static child page from its supplied DOCX.
-xac_file='xac-suat-tai-xiu.docx'
-xac_title,xac_desc,xac_content,xac_images=parse_doc(xac_file)
-xac_content,xac_faq_schema=make_faq(xac_content)
-# Place the three specified probability graphics at their matching article locations.
-xac_figures={
- 'intro':'<figure><img src="assets/xac-suat-tai-xiu-216-ket-qua.webp" alt="Minh họa xác suất tài xỉu từ 216 kết quả của ba xúc xắc" title="Bảng xác suất tài xỉu theo 216 kết quả của ba viên xúc xắc" data-subject="Xác suất tài xỉu: sơ đồ 216 kết quả của ba viên xúc xắc"><figcaption>Xác suất tài xỉu: sơ đồ 216 kết quả của ba viên xúc xắc</figcaption></figure>',
- 'totals':'<figure><img src="assets/xac-suat-tai-xiu-tong-diem-3-18.webp" alt="Biểu đồ cột xác suất tài xỉu, cao nhất ở tổng điểm 10 và 11" title="Xác suất tài xỉu: tổng điểm 10 và 11 xuất hiện nhiều nhất" data-subject="Biểu đồ xác suất tài xỉu theo tổng điểm xúc xắc từ 3 đến 18"><figcaption>Biểu đồ xác suất tài xỉu theo tổng điểm xúc xắc từ 3 đến 18</figcaption></figure>',
- 'rtp':'<figure><img src="assets/xac-suat-tai-xiu-48-61-phan-tram.webp" alt="Bảng xác suất tài xỉu: Tài 48,61%, Xỉu 48,61%, bộ ba 2,78%" title="Xác suất tài xỉu: 48,61% vì bộ ba đồng nhất chiếm 2,78%" data-subject="Bảng so sánh xác suất tài xỉu 48,61% và 50% theo ba mô hình"><figcaption>Bảng so sánh xác suất tài xỉu 48,61% và 50% theo ba mô hình</figcaption></figure>'
-}
-m=re.search(r'(</h1>(?:<p class=\'updated-at\'>.*?</p>)?<p>.*?</p>)',xac_content,re.S)
-if m: xac_content=xac_content[:m.end()]+xac_figures['intro']+xac_content[m.end():]
-for phrase,key in [('Xác Suất Tổng Điểm Xúc Xắc Từ 3 Đến 18 Khác Nhau Thế Nào?','totals'),('Xác Suất, Tỷ Lệ Trả Thưởng Và RTP: Đọc Con Số Trên Nền Tảng Thế Nào?','rtp')]:
- m=re.search(r'(<h2[^>]*>.*?'+re.escape(phrase)+r'.*?</h2>)',xac_content,re.I|re.S)
- if m: xac_content=xac_content[:m.end()]+xac_figures[key]+xac_content[m.end():]
+if any((ROOT/d/'xac-suat-tai-xiu.docx').exists() for d in ('articles','article')):
+    xac_file='xac-suat-tai-xiu.docx'
+    xac_title,xac_desc,xac_content,xac_images=parse_doc(xac_file)
+    xac_content,xac_faq_schema=make_faq(xac_content)
+    # Place the three specified probability graphics at their matching article locations.
+    xac_figures={
+     'intro':'<figure><img src="assets/xac-suat-tai-xiu-216-ket-qua.webp" alt="Minh họa xác suất tài xỉu từ 216 kết quả của ba xúc xắc" title="Bảng xác suất tài xỉu theo 216 kết quả của ba viên xúc xắc" data-subject="Xác suất tài xỉu: sơ đồ 216 kết quả của ba viên xúc xắc"><figcaption>Xác suất tài xỉu: sơ đồ 216 kết quả của ba viên xúc xắc</figcaption></figure>',
+     'totals':'<figure><img src="assets/xac-suat-tai-xiu-tong-diem-3-18.webp" alt="Biểu đồ cột xác suất tài xỉu, cao nhất ở tổng điểm 10 và 11" title="Xác suất tài xỉu: tổng điểm 10 và 11 xuất hiện nhiều nhất" data-subject="Biểu đồ xác suất tài xỉu theo tổng điểm xúc xắc từ 3 đến 18"><figcaption>Biểu đồ xác suất tài xỉu theo tổng điểm xúc xắc từ 3 đến 18</figcaption></figure>',
+     'rtp':'<figure><img src="assets/xac-suat-tai-xiu-48-61-phan-tram.webp" alt="Bảng xác suất tài xỉu: Tài 48,61%, Xỉu 48,61%, bộ ba 2,78%" title="Xác suất tài xỉu: 48,61% vì bộ ba đồng nhất chiếm 2,78%" data-subject="Bảng so sánh xác suất tài xỉu 48,61% và 50% theo ba mô hình"><figcaption>Bảng so sánh xác suất tài xỉu 48,61% và 50% theo ba mô hình</figcaption></figure>'
+    }
+    m=re.search(r'(</h1>(?:<p class=\'updated-at\'>.*?</p>)?<p>.*?</p>)',xac_content,re.S)
+    if m: xac_content=xac_content[:m.end()]+xac_figures['intro']+xac_content[m.end():]
+    for phrase,key in [('Xác Suất Tổng Điểm Xúc Xắc Từ 3 Đến 18 Khác Nhau Thế Nào?','totals'),('Xác Suất, Tỷ Lệ Trả Thưởng Và RTP: Đọc Con Số Trên Nền Tảng Thế Nào?','rtp')]:
+     m=re.search(r'(<h2[^>]*>.*?'+re.escape(phrase)+r'.*?</h2>)',xac_content,re.I|re.S)
+     if m: xac_content=xac_content[:m.end()]+xac_figures[key]+xac_content[m.end():]
 
-xac_canonical='https://topgamebai.it.com/xac-suat-tai-xiu'
-xac_image=re.search(r'<img[^>]+src="assets/([^" ]+)"',xac_content)
-xac_feature=xac_image.group(1) if xac_image else 'xac-suat-tai-xiu-216-ket-qua.webp'
-xac_meta=f'''<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{escape(xac_title)}</title>
-<meta name="description" content="{escape(xac_desc,quote=True)}">
-<meta name="robots" content="index, follow, max-image-preview:large">
-<link rel="canonical" href="{xac_canonical}">
-<link rel="icon" href="assets/favicon-48x48.webp" type="image/webp">
-<link rel="stylesheet" href="assets/style.css">
-<meta property="og:locale" content="vi_VN">
-<meta property="og:type" content="article">
-<meta property="og:title" content="{escape(xac_title,quote=True)}">
-<meta property="og:description" content="{escape(xac_desc,quote=True)}">
-<meta property="og:url" content="{xac_canonical}">
-<meta property="og:site_name" content="TopGameBai">
-<meta property="og:image" content="https://topgamebai.it.com/assets/{escape(xac_feature,quote=True)}">
-</head>'''
-xac_crumb='<div class="crumb"><a href="https://topgamebai.it.com/">TopGameBai</a><span>›</span><a href="https://topgamebai.it.com/blog">Blog</a><span>›</span><span>Xác Suất Tài Xỉu</span></div>'
-xac_html=f'<!doctype html>\n<html lang="vi">\n{xac_meta}\n<body>{header}<main>{xac_crumb}<article>{xac_content}</article></main>{footer}<a class="telegram-float" href="https://t.me/vn123apps" aria-label="Liên hệ qua Telegram"><img src="assets/telegream.svg" alt="Telegram" title="Telegram"></a><script src="assets/site.js" defer></script></body></html>'
-(ROOT/'xac-suat-tai-xiu.html').write_text(xac_html,encoding='utf-8')
-blog_path=ROOT/'blog.html'; blog_html=blog_path.read_text(encoding='utf-8')
-blog_html=re.sub(r'<div class="blog-card">(?:(?!<div class="blog-card">).)*?xac-suat-tai-xiu(?:(?!<div class="blog-card">).)*?</div>','',blog_html,flags=re.S)
-xac_card=f'<div class="blog-card"><a href="{xac_canonical}"><img src="assets/{escape(xac_feature,quote=True)}" alt="Xác suất Tài Xỉu theo tổng điểm xúc xắc" title="{escape(xac_title,quote=True)}"><h3>{escape(xac_title)}</h3></a><p>{escape(xac_desc)}</p><a class="blog-card-link" href="{xac_canonical}">Đọc bài viết</a></div>'
-blog_html=blog_html.replace('<h2>BÀI VIẾT NỔI BẬT</h2>','<h2>BÀI VIẾT NỔI BẬT</h2>'+xac_card)
-blog_path.write_text(blog_html,encoding='utf-8')
-(ROOT/'blog'/'index.html').write_text(blog_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
-xac_dir=ROOT/'xac-suat-tai-xiu'; xac_dir.mkdir(exist_ok=True)
-(xac_dir/'index.html').write_text(xac_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
-# Add the child article to the XML sitemap.
-sitemap_path=ROOT/'sitemap.xml'; sitemap_text=sitemap_path.read_text(encoding='utf-8')
-if xac_canonical not in sitemap_text:
-    sitemap_path.write_text(sitemap_text.replace('</urlset>',f'  <url>\\n    <loc>{xac_canonical}</loc>\\n  </url>\\n</urlset>'),encoding='utf-8')
+    xac_canonical='https://topgamebai.it.com/xac-suat-tai-xiu'
+    xac_image=re.search(r'<img[^>]+src="assets/([^" ]+)"',xac_content)
+    xac_feature=xac_image.group(1) if xac_image else 'xac-suat-tai-xiu-216-ket-qua.webp'
+    xac_meta=f'''<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{escape(xac_title)}</title>
+    <meta name="description" content="{escape(xac_desc,quote=True)}">
+    <meta name="robots" content="index, follow, max-image-preview:large">
+    <link rel="canonical" href="{xac_canonical}">
+    <link rel="icon" href="assets/favicon-48x48.webp" type="image/webp">
+    <link rel="stylesheet" href="assets/style.css">
+    <meta property="og:locale" content="vi_VN">
+    <meta property="og:type" content="article">
+    <meta property="og:title" content="{escape(xac_title,quote=True)}">
+    <meta property="og:description" content="{escape(xac_desc,quote=True)}">
+    <meta property="og:url" content="{xac_canonical}">
+    <meta property="og:site_name" content="TopGameBai">
+    <meta property="og:image" content="https://topgamebai.it.com/assets/{escape(xac_feature,quote=True)}">
+    </head>'''
+    xac_crumb='<div class="crumb"><a href="https://topgamebai.it.com/">TopGameBai</a><span>›</span><a href="https://topgamebai.it.com/blog">Blog</a><span>›</span><span>Xác Suất Tài Xỉu</span></div>'
+    xac_html=f'<!doctype html>\n<html lang="vi">\n{xac_meta}\n<body>{header}<main>{xac_crumb}<article>{xac_content}</article></main>{footer}<a class="telegram-float" href="https://t.me/vn123apps" aria-label="Liên hệ qua Telegram"><img src="assets/telegream.svg" alt="Telegram" title="Telegram"></a><script src="assets/site.js" defer></script></body></html>'
+    (ROOT/'xac-suat-tai-xiu.html').write_text(xac_html,encoding='utf-8')
+    blog_path=ROOT/'blog.html'; blog_html=blog_path.read_text(encoding='utf-8')
+    xac_card=f'<div class="blog-card"><a href="{xac_canonical}"><img src="assets/{escape(xac_feature,quote=True)}" alt="Xác suất Tài Xỉu theo tổng điểm xúc xắc" title="{escape(xac_title,quote=True)}"><h3>{escape(xac_title)}</h3></a><p>{escape(xac_desc)}</p><a class="blog-card-link" href="{xac_canonical}">Đọc bài viết</a></div>'
+    blog_html=upsert_blog_card(blog_html, 'xac-suat-tai-xiu', xac_card)
+    blog_path.write_text(blog_html,encoding='utf-8')
+    (ROOT/'blog'/'index.html').write_text(blog_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
+    xac_dir=ROOT/'xac-suat-tai-xiu'; xac_dir.mkdir(exist_ok=True)
+    (xac_dir/'index.html').write_text(xac_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
+    # Add the child article to the XML sitemap.
+    sitemap_path=ROOT/'sitemap.xml'; sitemap_text=sitemap_path.read_text(encoding='utf-8')
+    if xac_canonical not in sitemap_text:
+        sitemap_path.write_text(sitemap_text.replace('</urlset>',f'  <url>\\n    <loc>{xac_canonical}</loc>\\n  </url>\\n</urlset>'),encoding='utf-8')
+
+else:
+    print('Skipping xac-suat-tai-xiu.docx; keeping existing output')
 
 
 def build_xoc_dia_chan_le():
@@ -420,10 +449,9 @@ def build_xoc_dia_chan_le():
     (route/'index.html').write_text(html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
 
     blog_path=ROOT/'blog.html'; blog_html=blog_path.read_text(encoding='utf-8')
-    blog_html=re.sub(r'<div class="blog-card">(?:(?!<div class="blog-card">).)*?xoc-dia-chan-le(?:(?!<div class="blog-card">).)*?</div>','',blog_html,flags=re.S)
-    card=f'<div class="blog-card"><a href="{canonical}"><img src="assets/{feature}" alt="Xóc đĩa chẵn lẻ: cách đếm quân vị đỏ và xác định kết quả" title="Xóc đĩa chẵn lẻ: hướng dẫn đếm quân vị và phân định kết quả"><h3>{escape(title)}</h3></a><p>{escape(description)}</p><p class="updated-at"><time datetime="2026-11-25">25/11/2026</time></p><a class="blog-card-link" href="{canonical}">Đọc bài viết</a></div>'
+    card=f'<div class="blog-card"><a href="{canonical}"><img src="assets/{feature}" alt="Xóc đĩa chẵn lẻ: cách đếm quân vị đỏ và xác định kết quả" title="Xóc đĩa chẵn lẻ: hướng dẫn đếm quân vị và phân định kết quả"><h3>{escape(title)}</h3></a><p>{escape(description)}</p><a class="blog-card-link" href="{canonical}">Đọc bài viết</a></div>'
     marker='<h2>BÀI VIẾT NỔI BẬT</h2>'
-    if marker in blog_html: blog_html=blog_html.replace(marker,marker+card,1)
+    blog_html=upsert_blog_card(blog_html, 'xoc-dia-chan-le', card)
     blog_path.write_text(blog_html,encoding='utf-8')
     (ROOT/'blog'/'index.html').write_text(blog_html.replace('href="assets/','href="../assets/').replace('src="assets/','src="../assets/'),encoding='utf-8')
 
@@ -435,7 +463,10 @@ def build_xoc_dia_chan_le():
     if canonical not in urls: urls.append(canonical)
     sitemap.write_text('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'+''.join(f'  <url>\n    <loc>{url}</loc>\n  </url>\n' for url in urls)+'</urlset>\n',encoding='utf-8')
 
-build_xoc_dia_chan_le()
+if any((ROOT/d/'xoc-dia-chan-le.docx').exists() for d in ('articles','article')):
+    build_xoc_dia_chan_le()
+else:
+    print('Skipping xoc-dia-chan-le.docx; keeping existing output')
 
 # Keep generated image tags responsive and prevent layout shifts on future rebuilds.
 def optimize_generated_images():
@@ -490,3 +521,8 @@ def optimize_generated_images():
         redirects.write_text(redirect_text.rstrip() + '\n' + route_rule + '\n', encoding='utf-8')
 
 optimize_generated_images()
+
+if (ROOT / 'article' / 'game-bai-baccarat.docx').exists():
+    subprocess.run([__import__('sys').executable, str(ROOT / 'build_baccarat.py')], check=True)
+
+subprocess.run([__import__('sys').executable, str(ROOT / 'optimize_site.py')], check=True)
